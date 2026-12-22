@@ -67,7 +67,9 @@ Replies come back the way he talks in the films: calm British butler, dry deadpa
 
 ### Web search
 
-Give JARVIS a search key and he looks things up when a question needs current information: news, prices, weather, docs. He decides when to search, the panel shows *SEARCHING: query* while it runs, and he answers from the results with a brief source mention.
+On macOS, **◎ → Web Search… → Background Chromium** uses the browser bundled with the app. It runs in a separate, muted session without opening visible tabs or accessing your usual browser profile. No search key is required. Existing search preferences are preserved.
+
+Public search phrases go to Bing and Wikipedia, with Google News for news or fallback. The selected AI provider can see search results. Use Off to disable the built-in search tool. You can also use a keyed provider.
 
 | Provider | Key |
 |---|---|
@@ -75,7 +77,9 @@ Give JARVIS a search key and he looks things up when a question needs current in
 | Brave Search | api.search.brave.com (free tier) |
 | Serper (Google results) | serper.dev (free tier) |
 
-Set it under ◎ → *Web Search…*. Leave it Off and he'll simply tell you he can't browse.
+### AI modes on macOS
+
+**Auto** can send difficult questions to Codex through your ChatGPT login. **Provider Only** keeps questions with the selected provider. **Codex Only** uses the read-only adviser without local action tools. Sign in from **◎ → AI Mode** using the installed ChatGPT app with Codex CLI. ChatGPT usage limits apply. Local Ollama Qwen4 chooses High or XHigh based on the request.
 
 ### Telemetry overlay
 
@@ -122,7 +126,7 @@ cd JarvisHUD
 open build/JarvisHUD.app
 ```
 
-Needs the Xcode command line tools. Edit `SIGN` in `build.sh` to your own signing identity. Ad-hoc signing (`-`) works too, but macOS will re-ask for permissions after every rebuild because the app's identity changes.
+Needs the Xcode command line tools, Node.js with npm, and internet access to fetch the pinned browser runtime. Edit `SIGN` in `build.sh` to your own signing identity. Ad-hoc signing (`-`) works too, but macOS will re-ask for permissions after every rebuild because the app's identity changes.
 
 ## First-run setup
 
@@ -141,7 +145,7 @@ Needs the Xcode command line tools. Edit `SIGN` in `build.sh` to your own signin
 
    Anything that speaks the OpenAI `chat/completions` format works via *Custom*: just set the base URL (ending in `/v1`) and model name.
 3. **Wake word.** On first launch (on AC power) macOS asks for **Speech Recognition** and **Microphone**. Allow both. Apple's prompt says speech "may be sent to Apple"; this app requests on-device recognition, which every Apple Silicon Mac supports, so it stays local.
-4. **Web search (optional).** ◎ → *Web Search…*, pick Tavily, Brave or Serper, paste the key.
+4. **Web search (optional).** ◎ → *Web Search…*, choose Background Chromium for key-free search or configure a keyed provider.
 5. **Fans (optional).** ◎ → Fans → *Install Fan Control Helper…*
 
 The API key is stored in the app's own preferences on your Mac and is sent only to the provider you chose. The search key goes only to the search provider you chose.

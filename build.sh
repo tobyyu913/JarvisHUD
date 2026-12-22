@@ -15,6 +15,7 @@ cp build/art/AppIcon.icns $APP/Contents/Resources/
 swiftc -O -target arm64-apple-macos15.0 -framework Cocoa -framework QuartzCore -framework IOKit -framework Speech -framework AVFoundation Sources/*.swift -o $APP/Contents/MacOS/JarvisHUD
 swiftc -O -target arm64-apple-macos15.0 -framework IOKit Sources/Stats.swift Helper/main.swift -o $APP/Contents/MacOS/jarvisfan
 cp Info.plist $APP/Contents/
+zsh Browser/bundle.sh "$SIGN"
 codesign --force --sign "$SIGN" $APP/Contents/MacOS/jarvisfan
 codesign --force --options runtime --entitlements entitlements.plist --sign "$SIGN" $APP
 echo "Built $APP"

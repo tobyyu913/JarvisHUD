@@ -77,6 +77,12 @@ Public search phrases go to Bing and Wikipedia, with Google News for news or fal
 | Brave Search | api.search.brave.com (free tier) |
 | Serper (Google results) | serper.dev (free tier) |
 
+### Local models on macOS
+
+Start Ollama or the LM Studio server and select its local preset under **◎ → AI Provider…**. Choose a model from the dropdown. Use refresh after downloading more models. The Reasoning menu offers Auto and any levels reported by the server. Changing only the reasoning level keeps your conversation.
+
+Local presets use the default localhost addresses and disable API key entry. Choose Custom (OpenAI-compatible) for a different server address or authentication.
+
 ### AI modes on macOS
 
 **Auto** can send difficult questions to Codex through your ChatGPT login. **Provider Only** keeps questions with the selected provider. **Codex Only** uses the read-only adviser without local action tools. Sign in from **◎ → AI Mode** using the installed ChatGPT app with Codex CLI. ChatGPT usage limits apply. Local Ollama Qwen4 chooses High or XHigh based on the request.

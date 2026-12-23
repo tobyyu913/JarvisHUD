@@ -1,0 +1,13 @@
+import Foundation
+precondition(LocalModels.endpoint(provider:LocalModels.ollama,base:"http://localhost:11434/v1/")?.path == "/api/tags")
+precondition(LocalModels.endpoint(provider:LocalModels.studio,base:"http://localhost:1234/v1")?.path == "/v1/models")
+precondition(LocalModels.endpoint(provider:"Groq",base:"https://example.com") == nil)
+let sample = Data(#"{"data":[{"id":"z"},{"id":"a"},{"id":"z"}]}"#.utf8)
+precondition(LocalModels.names(sample,provider:LocalModels.studio) == ["a","z"])
+precondition(LocalModels.names(Data("{}".utf8),provider:LocalModels.ollama) == nil)
+print("Model discovery checks passed")
+let ollama = Data(#"{"thinking":{"values":[false,"off","low","high","xhigh"]}}"#.utf8)
+precondition(LocalModels.levels(ollama,provider:LocalModels.ollama,model:"qwen4") == ["off","low","high","xhigh"])
+let studio = Data(#"{"models":[{"key":"m","loaded_instances":[{"id":"alias"}],"capabilities":{"reasoning":{"allowed_options":["low","high"]}}}]}"#.utf8)
+precondition(LocalModels.levels(studio,provider:LocalModels.studio,model:"alias") == ["low","high"])
+precondition(LocalModels.levels(studio,provider:LocalModels.studio,model:"missing").isEmpty)

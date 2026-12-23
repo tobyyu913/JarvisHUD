@@ -155,7 +155,9 @@ enum AI {
             } else { send(true) }
             return
         }
-        let effort = QwenEffort.choose(prompt, model: model, local: kind == .openai && isLocalServer)
+        let setting = LocalModels.preference(providerName,base,model)
+        let effort = QwenEffort.resolve(prompt, model:model, local:kind == .openai && isLocalServer,
+            preference:d.string(forKey:setting), levels:d.stringArray(forKey:setting + ".levels") ?? [])
         step(prompt, n: 0, effort: effort) { r in currentDone = nil; done(r) }
     }
     private static func step(_ prompt: String, n: Int, effort: QwenEffort?, done: @escaping (String) -> Void) {
@@ -224,9 +226,9 @@ enum AI {
             body = ["model": model, "messages": [["role": "system", "content": system]] + history.map { ["role": $0.role, "content": $0.text] }, "max_tokens": 1024]
             if localhost || forceTools {
                 if let effort {
-                    body["reasoning_effort"] = effort.rawValue
+                    body["reasoning_effort"] = effort.wireValue
                     body["max_tokens"] = effort.tokenBudget
-                } else if localhost {
+                } else if localhost && ![LocalModels.ollama, LocalModels.studio].contains(providerName) {
                     body["reasoning_effort"] = "none"
                 }
                 // Qwen 3.x and friends sometimes emit their *native* tool-call tokens instead of our [TOOL:] line. Ollama then
@@ -538,34 +540,233 @@ final class PasteHelper: NSObject {
 }
 
 // MARK: - Provider settings dialog
+final class ChoiceMenu: NSPopUpButton {
+    private(set) var choice = 0
+    var value: String { item(at:0)?.title ?? "" }
+    var didChoose: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame:frame, pullsDown:true)
+        preferredEdge = .minY
+        autoenablesItems = false
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func populate(_ labels:[String]) {
+        removeAllItems()
+        addItem(withTitle:"") // The title row is hidden from the menu.
+        for (index,label) in labels.enumerated() {
+            let option = NSMenuItem(title:label,action:#selector(choose(_:)),keyEquivalent:"")
+            option.tag = index
+            option.target = self
+            menu?.addItem(option)
+        }
+        selectChoice(0)
+    }
+
+    func selectChoice(_ index:Int) {
+        guard let option = item(at:index+1) else { return }
+        choice = index
+        item(at:0)?.title = option.title
+        for row in itemArray.dropFirst() { row.state = row === option ? .on : .off }
+    }
+
+    @objc private func choose(_ item:NSMenuItem) {
+        selectChoice(item.tag)
+        didChoose?()
+    }
+}
+
 final class ProviderDialog: NSObject {
-    let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+    let modelList = NSPopUpButton(frame:NSRect(x:78,y:93,width:250,height:25), pullsDown:true)
+    private weak var saveButton: NSButton?
+    let reasoning = ChoiceMenu(frame:NSRect(x:78,y:63,width:282,height:25))
+    private var levelsTask: URLSessionDataTask?
+    private var levelTicket = 0
+    private var displayedKey = ""
+    private var choices = [String]()
+    private var drafts = [String:String]()
+    private var setting: String { LocalModels.preference(popup.value,base.stringValue,model.stringValue) }
+    private func rememberChoice() {
+        if !displayedKey.isEmpty && reasoning.isEnabled {
+            let i = reasoning.choice
+            drafts[displayedKey] = i > 0 && i <= choices.count ? choices[i-1] : "auto"
+        }
+    }
+    @objc func selectModel(_ sender: NSMenuItem) {
+        let name = sender.title
+        modelList.item(at:0)?.title = name
+        for item in modelList.itemArray.dropFirst() {
+            item.state = item === sender ? .on : .off
+        }
+        model.stringValue = name
+        loadLevels()
+    }
+    func loadLevels() {
+        rememberChoice()
+        levelsTask?.cancel()
+        levelTicket += 1
+        let token = levelTicket, id = setting
+        let name = model.stringValue, provider = popup.value
+        displayedKey = ""; choices = []
+        reasoning.populate(["Auto"])
+        reasoning.isEnabled = false
+        reasoning.toolTip = "The provider has not reported any reasoning levels."
+        guard var request = LocalModels.reasoningRequest(provider:provider,base:base.stringValue,model:name) else { return }
+        if provider == LocalModels.studio && provider == AI.providerName && base.stringValue == AI.base && !key.stringValue.isEmpty {
+            request.setValue("Bearer " + key.stringValue,forHTTPHeaderField:"Authorization")
+        }
+        levelsTask = URLSession.shared.dataTask(with:request) { [weak self] data,response,_ in
+            guard let data, (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            let levels = LocalModels.levels(data,provider:provider,model:name)
+            RunLoop.main.perform(inModes:[.default,.modalPanel]) { [weak self] in
+                guard let self, self.levelTicket == token, self.setting == id else { return }
+                self.displayedKey = id
+                self.choices = levels
+                self.reasoning.populate(["Auto"] + levels.map { $0 == "xhigh" ? "XHigh" : $0.capitalized })
+                let value = self.drafts[id] ?? UserDefaults.standard.string(forKey:id) ?? "auto"
+                self.reasoning.selectChoice((levels.firstIndex(of:value) ?? -1)+1)
+                self.reasoning.isEnabled = !levels.isEmpty
+                if !levels.isEmpty { self.reasoning.toolTip = "Auto chooses a supported level for each request." }
+            }
+        }
+        levelsTask?.resume()
+    }
+    let popup = ChoiceMenu(frame: NSRect(x: 78, y: 154, width: 282, height: 26))
     let base = NSTextField(frame: .zero), model = NSTextField(frame: .zero), key = NSSecureTextField(frame: .zero), hint = NSTextField(labelWithString: "")
+    lazy var pasteKey = PasteHelper.button(for:key, x:304, y:36)
+    let refresh = NSButton(image: NSImage(systemSymbolName:"arrow.clockwise",accessibilityDescription:"Refresh models")!,target:nil,action:nil)
+    private var pending: URLSessionDataTask?
+    private var revision = 0
     func run() {
+        defer { cancelDiscovery(); levelTicket += 1; levelsTask?.cancel(); drafts.removeAll(); displayedKey = "" }
         let a = NSAlert(); a.messageText = "AI Provider"; a.informativeText = "Pick a preset, or choose Custom for any OpenAI-compatible endpoint."
-        let v = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 150))
-        AI.presets.forEach { popup.addItem(withTitle: $0.name) }
-        popup.selectItem(withTitle: AI.providerName); popup.target = self; popup.action = #selector(changed)
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
+        popup.populate(AI.presets.map { $0.name })
+        popup.selectChoice(AI.presets.firstIndex { $0.name == AI.providerName } ?? 0)
+        popup.didChoose = { [weak self] in self?.changed() }
         func row(_ label: String, _ f: NSTextField, _ y: CGFloat) {
             let l = NSTextField(labelWithString: label); l.frame = NSRect(x: 0, y: y, width: 70, height: 22); l.alignment = .right; v.addSubview(l)
             f.frame = NSRect(x: 78, y: y, width: 282, height: 22); v.addSubview(f)
         }
-        popup.frame.origin = CGPoint(x: 78, y: 124); v.addSubview(popup)
-        let pl = NSTextField(labelWithString: "Provider"); pl.frame = NSRect(x: 0, y: 126, width: 70, height: 22); pl.alignment = .right; v.addSubview(pl)
-        row("Base URL", base, 92); row("Model", model, 64); row("API key", key, 36)
-        key.frame.size.width = 222; v.addSubview(PasteHelper.button(for: key, x: 304, y: 36))
+        v.addSubview(popup)
+        let pl = NSTextField(labelWithString: "Provider"); pl.frame = NSRect(x: 0, y: 156, width: 70, height: 22); pl.alignment = .right; v.addSubview(pl)
+        row("Base URL", base, 122); row("Model", model, 94); row("API key", key, 36)
+        let rl = NSTextField(labelWithString:"Reasoning")
+        rl.frame = NSRect(x:0,y:64,width:74,height:22); rl.alignment = .right
+        v.addSubview(rl); v.addSubview(reasoning)
+        modelList.preferredEdge = .minY
+        modelList.autoenablesItems = false
+        v.addSubview(modelList)
+        refresh.frame = NSRect(x:332,y:92,width:28,height:26)
+        refresh.bezelStyle = .accessoryBarAction
+        refresh.target = self; refresh.action = #selector(discover)
+        refresh.toolTip = "Refresh available models"
+        v.addSubview(refresh)
+        key.frame.size.width = 222; v.addSubview(pasteKey)
         hint.frame = NSRect(x: 78, y: 8, width: 282, height: 20); hint.font = .systemFont(ofSize: 10); hint.textColor = .secondaryLabelColor; v.addSubview(hint)
-        base.stringValue = AI.base; model.stringValue = AI.model; key.stringValue = AI.apiKey; updateHint()
-        a.accessoryView = v; a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel")
+        a.accessoryView = v; saveButton = a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel")
+        base.stringValue = AI.base; model.stringValue = AI.model; key.stringValue = AI.apiKey; discover()
         NSApp.activate(ignoringOtherApps: true)
         if a.runModal() == .alertFirstButtonReturn {
-            let p = AI.presets[popup.indexOfSelectedItem]
+            let p = AI.presets[popup.choice]
+            let changedProvider = p.name != AI.providerName || base.stringValue != AI.base || model.stringValue != AI.model
+            rememberChoice()
+            if setting == displayedKey && !choices.isEmpty {
+                UserDefaults.standard.set(drafts[setting] ?? "auto",forKey:setting)
+                UserDefaults.standard.set(choices,forKey:setting + ".levels")
+            }
             AI.save(name: p.name, kind: p.kind, base: base.stringValue, model: model.stringValue, key: key.stringValue)
-            AI.history = []
+            if changedProvider { AI.history = [] }
         }
     }
-    @objc func changed() { let p = AI.presets[popup.indexOfSelectedItem]; base.stringValue = p.base; model.stringValue = p.model; updateHint() }
-    func updateHint() { let p = AI.presets[popup.indexOfSelectedItem]; hint.stringValue = p.keyURL.isEmpty ? "" : "Get a key: \(p.keyURL)" }
+    private func cancelDiscovery() {
+        revision += 1
+        pending?.cancel()
+        pending = nil
+    }
+    @objc func changed() {
+        let p = AI.presets[popup.choice]
+        let saved = p.name == AI.providerName
+        base.stringValue = saved ? AI.base : p.base
+        model.stringValue = saved ? AI.model : p.model
+        key.stringValue = saved ? AI.apiKey : ""
+        discover()
+    }
+    @objc func discover() {
+        cancelDiscovery()
+        let p = AI.presets[popup.choice]
+        let local = [LocalModels.ollama,LocalModels.studio].contains(p.name)
+        base.isEnabled = !local
+        key.isEnabled = !local
+        pasteKey.isEnabled = !local
+        key.alphaValue = local ? 0.45 : 1
+        if local {
+            base.stringValue = p.base
+            key.stringValue = ""
+        }
+        refresh.isHidden = !local
+        model.isHidden = local
+        modelList.isHidden = !local
+        saveButton?.isEnabled = !local
+        modelList.removeAllItems()
+        modelList.isEnabled = false
+        let previous = model.stringValue
+        if local { modelList.addItem(withTitle:"Finding models…") }
+        loadLevels()
+        guard local else {
+            hint.stringValue = p.keyURL.isEmpty ? "" : "Get a key: \(p.keyURL)"
+            return
+        }
+        let address = base.stringValue
+        guard let url = LocalModels.endpoint(provider:p.name,base:address) else {
+            modelList.item(at:0)?.title = "Unavailable"
+            hint.stringValue = "Check the base URL, then refresh."
+            return
+        }
+        let ticket = revision
+        hint.stringValue = "Finding models…"
+        var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:5)
+        if p.name == LocalModels.studio, !key.stringValue.isEmpty,
+           address == AI.base, AI.providerName == p.name {
+            request.setValue("Bearer " + key.stringValue,forHTTPHeaderField:"Authorization")
+        }
+        pending = URLSession.shared.dataTask(with:request) { [weak self] data,response,_ in
+            let names = (response as? HTTPURLResponse)?.statusCode == 200
+                ? data.flatMap { LocalModels.names($0,provider:p.name) } : nil
+            RunLoop.main.perform(inModes:[.default,.modalPanel]) { [weak self] in
+                guard let self, self.revision == ticket else { return }
+                self.modelList.item(at:0)?.title = "Unavailable"
+                guard self.base.stringValue == address else {
+                    self.hint.stringValue = "Base URL changed. Refresh the list."
+                    return
+                }
+                guard let names else {
+                    self.hint.stringValue = "Check the local server and refresh."
+                    return
+                }
+                self.modelList.removeAllItems()
+                guard !names.isEmpty else {
+                    self.modelList.addItem(withTitle:"No models")
+                    self.hint.stringValue = "Load a model and refresh."
+                    return
+                }
+                // A pull-down reserves its first item for the button title.
+                self.modelList.addItem(withTitle:"")
+                for name in names {
+                    let item = NSMenuItem(title:name,action:#selector(self.selectModel(_:)),keyEquivalent:"")
+                    item.target = self
+                    self.modelList.menu?.addItem(item)
+                }
+                let selected = self.modelList.itemArray[1 + (names.firstIndex(of:previous) ?? 0)]
+                self.modelList.isEnabled = true
+                self.saveButton?.isEnabled = true
+                self.selectModel(selected)
+                self.hint.stringValue = "Refresh to see newly downloaded models."
+            }
+        }
+        pending?.resume()
+    }
 }
 
 // MARK: - HUD View
